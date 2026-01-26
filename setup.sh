@@ -52,11 +52,11 @@ REPO_NAME=""
 # --- UI Functions ---
 
 log_info() {
-    echo -e "${COLOR_BLUE}[INFO]${COLOR_RESET} $1"
+    echo -e "${COLOR_BLUE}[INFO]${COLOR_RESET} $1" >&2
 }
 
 log_ask() {
-    echo -e "${COLOR_YELLOW}[ASK]${COLOR_RESET} $1"
+    echo -e "${COLOR_YELLOW}[ASK]${COLOR_RESET} $1" >&2
 }
 
 log_err() {
@@ -64,7 +64,7 @@ log_err() {
 }
 
 log_ok() {
-    echo -e "${COLOR_GREEN}[OK]${COLOR_RESET} $1"
+    echo -e "${COLOR_GREEN}[OK]${COLOR_RESET} $1" >&2
 }
 
 print_usage() {
@@ -149,7 +149,9 @@ check_public_access() {
     local url="https://github.com/${TARGET_REPO}.git"
     log_info "Checking public access to ${TARGET_REPO}..."
 
-    if git ls-remote "$url" HEAD &> /dev/null; then
+    # GIT_TERMINAL_PROMPT=0 forces git to fail if auth is needed,
+    # preventing an interactive prompt here.
+    if GIT_TERMINAL_PROMPT=0 git ls-remote "$url" HEAD &> /dev/null; then
         AUTH_URL="$url"
         return 0
     fi
@@ -163,7 +165,7 @@ get_bitwarden_token() {
     fi
 
     log_ask "Bitwarden CLI detected. Attempt to unlock and retrieve token? [y/N]"
-    read -r use_bw
+    read -r use_bw < /dev/tty
     if [[ ! "$use_bw" =~ ^[Yy]$ ]]; then
         return 1
     fi
@@ -189,8 +191,8 @@ get_bitwarden_token() {
 prompt_manual_token() {
     log_ask "Please enter a GitHub Personal Access Token (PAT):"
     local token
-    read -sp "Token: " token
-    echo "" # Newline after silent input
+    read -sp "Token: " token < /dev/tty
+    echo "" >&2 # Newline after silent input
     echo "$token"
 }
 
@@ -222,7 +224,7 @@ resolve_authentication() {
     AUTH_URL="https://${token}@github.com/${TARGET_REPO}.git"
 
     # Verify the token works
-    if git ls-remote "$AUTH_URL" HEAD &> /dev/null; then
+    if GIT_TERMINAL_PROMPT=0 git ls-remote "$AUTH_URL" HEAD &> /dev/null; then
         log_ok "Authentication successful."
     else
         log_err "Authentication failed. Token invalid."
@@ -253,7 +255,7 @@ install_repo() {
     if [[ -d "$FINAL_DEST" ]]; then
         log_ask "Destination $FINAL_DEST already exists."
         log_ask "Overwrite? [y/N] (No will attempt to update existing repo)"
-        read -r overwrite
+        read -r overwrite < /dev/tty
 
         if [[ "$overwrite" =~ ^[Yy]$ ]]; then
             log_info "Overwriting..."
