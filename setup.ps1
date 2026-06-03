@@ -2,73 +2,150 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-Write-Host "atnplex — New Machine Setup" -ForegroundColor Cyan
+[CmdletBinding()]
+param(
+    [Alias('n')]
+    [switch]$NonInteractive,
 
-# 2. Check git: if missing → winget install Git.Git --silent
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    Write-Host "Git not found. Installing via winget..."
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        Write-Error "winget is not installed. Please install App Installer from the Microsoft Store."
-        exit 1
+    [Alias('d')]
+    [switch]$DryRun,
+
+    [Alias('q')]
+    [switch]$Quiet,
+
+    [Alias('h', 'help')]
+    [switch]$ShowHelp
+)
+
+if ($ShowHelp) {
+    Write-Host "Usage: setup.ps1 [-NonInteractive] [-DryRun] [-Quiet] [-ShowHelp]"
+    exit 0
+}
+
+function Write-Info {
+    param([string]$Message)
+    if (-not $Quiet) {
+        Write-Host $Message -ForegroundColor Cyan
     }
-    winget install Git.Git --silent
-    $env:PATH = [System.Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('PATH','User')
 }
 
-# 3. Check gh: if missing → winget install GitHub.cli --silent
-if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-    Write-Host "GitHub CLI not found. Installing via winget..."
-    winget install GitHub.cli --silent
-    $env:PATH = [System.Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('PATH','User')
-}
-
-# 4. Check SSH key (~/.ssh/id_ed25519)
-$sshKeyPath = "$env:USERPROFILE\.ssh\id_ed25519"
-if (-not (Test-Path $sshKeyPath)) {
-    $email = Read-Host "Enter your email for SSH key"
-    if ([string]::IsNullOrWhiteSpace($email)) {
-        Write-Error "Email cannot be empty."
-        exit 1
-    }
-    Write-Host "Generating SSH key..."
-    ssh-keygen -t ed25519 -C $email -f $sshKeyPath -N ""
-}
-
-# 5. Display public key content
-$pubKeyPath = "${sshKeyPath}.pub"
-$pubKeyContent = Get-Content $pubKeyPath -Raw
-Write-Host "`nYour SSH Public Key:`n"
-Write-Host $pubKeyContent -ForegroundColor Yellow
-
-# 6. Print: Add this key to GitHub
-Write-Host "Add this key to GitHub: https://github.com/settings/keys"
-
-# 7. Pause: Press Enter
-Read-Host "Press Enter when you have added the key..."
-
-# 8. Run: gh auth login --web --git-protocol https
-Write-Host "Authenticating with GitHub..."
-gh auth login --web --git-protocol https
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "gh auth login failed."
-    exit $LASTEXITCODE
-}
-
-# 9. Verify: gh repo view atnplex/chezmoi --json name
-Write-Host "Verifying access to private repositories..."
-$repoInfo = gh repo view atnplex/chezmoi --json name | ConvertFrom-Json
-if (-not $repoInfo.name) {
-    Write-Error "Could not access atnplex/chezmoi. Please ensure you have access and your SSH key is added."
+function Write-Err {
+    param([string]$Message)
+    Write-Error $Message
     exit 1
 }
 
-# 10. Install chezmoi if missing
-if (-not (Get-Command chezmoi -ErrorAction SilentlyContinue)) {
-    Write-Host "chezmoi not found. Installing via winget..."
-    winget install twpayne.chezmoi --silent
-    $env:PATH = [System.Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('PATH','User')
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    Write-Err "PowerShell 7+ required. Install: winget install Microsoft.PowerShell"
 }
 
-# 11. Print success message
-Write-Host "`nSetup complete. Run this command to apply your dotfiles:" -ForegroundColor Green
-Write-Host "  chezmoi init --apply https://github.com/atnplex/chezmoi.git" -ForegroundColor Cyan
+Write-Info "atnplex — New Machine Setup"
+
+$ghAuth = $false
+if (Get-Command gh -ErrorAction SilentlyContinue) {
+    gh auth status 2>$null
+    if ($LASTEXITCODE -eq 0) { $ghAuth = $true }
+}
+
+$bootstrapInstalled = $false
+if (Get-Command python3 -ErrorAction SilentlyContinue) {
+    python3 -c "import bootstrap" 2>$null
+    if ($LASTEXITCODE -eq 0) { $bootstrapInstalled = $true }
+}
+
+if ($ghAuth -and $bootstrapInstalled) {
+    Write-Info "Already authenticated and bootstrapped. Re-running machine profile..."
+    if ($DryRun) { exit 0 }
+    python3 -m bootstrap.profiles.machine
+    exit $LASTEXITCODE
+}
+
+function Install-Pkg {
+    param([string]$Id)
+    if ($DryRun) {
+        Write-Info "[DRY RUN] Would install $Id"
+        return
+    }
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        winget install $Id --silent
+        $env:PATH = [System.Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('PATH','User')
+    } else {
+        Write-Err "winget is not installed. Please install App Installer from the Microsoft Store."
+    }
+}
+
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Info "Installing git..."
+    Install-Pkg "Git.Git"
+}
+
+if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+    Write-Info "Installing GitHub CLI..."
+    Install-Pkg "GitHub.cli"
+}
+
+if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
+    Write-Info "Installing Python 3..."
+    Install-Pkg "Python.Python.3.11"
+}
+
+$sshKeyPath = "$env:USERPROFILE\.ssh\id_ed25519"
+if (-not (Test-Path $sshKeyPath)) {
+    if ($NonInteractive) {
+        Write-Err "SSH key not found at $sshKeyPath. Cannot prompt in non-interactive mode."
+    }
+    $email = Read-Host "Enter your email for SSH key"
+    if ([string]::IsNullOrWhiteSpace($email)) {
+        Write-Err "Email cannot be empty."
+    }
+    Write-Info "Generating SSH key..."
+    if (-not $DryRun) {
+        ssh-keygen -t ed25519 -C $email -f $sshKeyPath -N ""
+    }
+}
+
+if (-not $DryRun) {
+    $pubKeyPath = "${sshKeyPath}.pub"
+    $pubKeyContent = Get-Content $pubKeyPath -Raw
+    Write-Info "`nYour SSH Public Key:`n"
+    Write-Host $pubKeyContent -ForegroundColor Yellow
+    Write-Info "Add this key to GitHub: https://github.com/settings/keys"
+    
+    if (-not $NonInteractive) {
+        Read-Host "Press Enter when you have added the key..."
+    }
+}
+
+if (-not $ghAuth) {
+    gh auth status 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        if ($NonInteractive) {
+            Write-Err "gh is not authenticated. Cannot run interactive login in non-interactive mode."
+        }
+        Write-Info "Authenticating with GitHub..."
+        if (-not $DryRun) {
+            gh auth login --web --git-protocol https
+            if ($LASTEXITCODE -ne 0) { Write-Err "gh auth login failed." }
+        }
+    }
+}
+
+Write-Info "Verifying access to private repositories..."
+if (-not $DryRun) {
+    $repoInfo = gh repo view atnplex/bootstrap --json name | ConvertFrom-Json
+    if (-not $repoInfo.name) {
+        Write-Err "Could not access atnplex/bootstrap. Ensure you have access and your SSH key is added."
+    }
+}
+
+Write-Info "Installing atnplex/bootstrap package..."
+if (-not $DryRun) {
+    python3 -m pip install --quiet --upgrade "git+https://github.com/atnplex/bootstrap.git"
+    if ($LASTEXITCODE -ne 0) { Write-Err "Failed to install bootstrap package." }
+}
+
+Write-Info "Executing machine profile..."
+if (-not $DryRun) {
+    python3 -m bootstrap.profiles.machine
+    exit $LASTEXITCODE
+}
