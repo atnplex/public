@@ -43,7 +43,7 @@ info "atnplex — New Machine Setup"
 
 if command -v gh &>/dev/null && gh auth status &>/dev/null; then
     if command -v python3 &>/dev/null && python3 -c "import bootstrap" &>/dev/null 2>&1; then
-        info "Already authenticated and bootstrapped. Re-running machine profile..."
+        info "Already authenticated and bootstrapped. Running drift correction..."
         [[ "$DRY_RUN" -eq 1 ]] && exit 0
         exec python3 -m bootstrap.profiles.machine
     fi

@@ -1,6 +1,4 @@
 #Requires -Version 5.1
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version Latest
 
 [CmdletBinding()]
 param(
@@ -16,6 +14,9 @@ param(
     [Alias('h', 'help')]
     [switch]$ShowHelp
 )
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
 
 if ($ShowHelp) {
     Write-Host "Usage: setup.ps1 [-NonInteractive] [-DryRun] [-Quiet] [-ShowHelp]"
@@ -54,7 +55,7 @@ if (Get-Command python3 -ErrorAction SilentlyContinue) {
 }
 
 if ($ghAuth -and $bootstrapInstalled) {
-    Write-Info "Already authenticated and bootstrapped. Re-running machine profile..."
+    Write-Info "Already authenticated and bootstrapped. Running drift correction..."
     if ($DryRun) { exit 0 }
     python3 -m bootstrap.profiles.machine
     exit $LASTEXITCODE
