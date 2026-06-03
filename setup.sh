@@ -41,11 +41,17 @@ error() {
 
 info "atnplex — New Machine Setup"
 
+# allow-hardcoded-path: Base path required for initial bootstrap clone
+BASE_PATH="/src/github/atnplex"
+REPO_PATH="${BASE_PATH}/bootstrap"
+VENV_PYTHON="${REPO_PATH}/.venv/bin/python"
+
 if command -v gh &>/dev/null && gh auth status &>/dev/null; then
-    if command -v python3 &>/dev/null && python3 -c "import bootstrap" &>/dev/null 2>&1; then
+    if [[ -x "$VENV_PYTHON" ]] && "$VENV_PYTHON" -c "import bootstrap" &>/dev/null 2>&1; then
         info "Already authenticated and bootstrapped. Running drift correction..."
         [[ "$DRY_RUN" -eq 1 ]] && exit 0
-        exec python3 -m bootstrap.profiles.machine
+        cd "$REPO_PATH" || exit 1
+        exec "$VENV_PYTHON" -m bootstrap.profiles.machine
     fi
 fi
 
@@ -90,23 +96,10 @@ if ! command -v python3 &>/dev/null; then
     install_pkg "python3"
 fi
 
-SSH_KEY="$HOME/.ssh/id_ed25519"
-if [[ ! -f "$SSH_KEY" ]]; then
-    if [[ "$INTERACTIVE" -eq 0 ]]; then
-        error "SSH key not found at $SSH_KEY. Cannot prompt in non-interactive mode."
-    fi
-    read -p "Enter your email for SSH key: " email
-    [[ -z "$email" ]] && error "Email cannot be empty."
-    info "Generating SSH key..."
-    [[ "$DRY_RUN" -eq 1 ]] || ssh-keygen -t ed25519 -C "$email" -f "$SSH_KEY" -N ""
-fi
-
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    info "\nYour SSH Public Key:\n"
-    cat "${SSH_KEY}.pub"
-    echo ""
-    info "Add this key to GitHub: https://github.com/settings/keys"
-    [[ "$INTERACTIVE" -eq 1 ]] && read -p "Press Enter when you have added the key..."
+if ! command -v uv &>/dev/null; then
+    info "Installing uv (fast python package manager)..."
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 fi
 
 if ! gh auth status &>/dev/null; then
@@ -114,22 +107,76 @@ if ! gh auth status &>/dev/null; then
         error "gh is not authenticated. Cannot run interactive login in non-interactive mode."
     fi
     info "Authenticating with GitHub..."
-    [[ "$DRY_RUN" -eq 1 ]] || gh auth login --web --git-protocol https
+    [[ "$DRY_RUN" -eq 1 ]] || gh auth login --web --git-protocol ssh --scopes repo,read:org --skip-ssh-key
+fi
+
+info "Checking Git configuration..."
+if [[ "$DRY_RUN" -eq 0 ]]; then
+    email=$(git config --global user.email)
+    name=$(git config --global user.name)
+    if [[ -z "$email" || -z "$name" ]]; then
+        if [[ "$INTERACTIVE" -eq 0 ]]; then
+            error "Git identity not configured. Cannot prompt in non-interactive mode."
+        fi
+        read -p "Enter your email for Git config and SSH key: " email
+        [[ -z "$email" ]] && error "Email cannot be empty."
+        
+        read -p "Enter your full name for Git config: " name
+        [[ -z "$name" ]] && error "Name cannot be empty."
+        
+        git config --global user.email "$email"
+        git config --global user.name "$name"
+    fi
+fi
+
+SSH_KEY="$HOME/.ssh/id_ed25519"
+if [[ ! -f "$SSH_KEY" ]]; then
+    info "Generating SSH key..."
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        ssh-keygen -t ed25519 -C "$email" -f "$SSH_KEY" -N ""
+    fi
 fi
 
 info "Verifying access to private repositories..."
 if [[ "$DRY_RUN" -eq 0 ]]; then
-    if ! gh repo view atnplex/bootstrap --json name >/dev/null; then
-        error "Could not access atnplex/bootstrap. Ensure you have access and your SSH key is added."
+    if ! gh repo view atnplex/bootstrap --json name >/dev/null 2>&1; then
+        info "SSH access to atnplex/bootstrap failed. Attempting to add local SSH key to GitHub..."
+        if [[ -f "${SSH_KEY}.pub" ]]; then
+            gh ssh-key add "${SSH_KEY}.pub" --title "$(hostname)" 2>/dev/null || true
+        fi
+        if ! gh repo view atnplex/bootstrap --json name >/dev/null 2>&1; then
+            error "Could not access atnplex/bootstrap. Ensure you have access and your SSH key is added."
+        fi
     fi
 fi
 
-info "Installing atnplex/bootstrap package..."
+info "Establishing local expected path for atnplex/bootstrap..."
+# allow-hardcoded-path: Base path required for initial bootstrap clone
+BASE_PATH="/src/github/atnplex"
+REPO_PATH="${BASE_PATH}/bootstrap"
+
 if [[ "$DRY_RUN" -eq 0 ]]; then
-    python3 -m pip install --quiet --upgrade "git+https://github.com/atnplex/bootstrap.git"
+    if [[ ! -d "$REPO_PATH" ]]; then
+        if [[ ! -d "$BASE_PATH" ]]; then
+            info "Creating ${BASE_PATH} (requires sudo)..."
+            sudo mkdir -p "$BASE_PATH"
+            sudo chown -R "$USER" "/src"
+        fi
+        info "Cloning atnplex/bootstrap to $REPO_PATH..."
+        git clone "git@github.com:atnplex/bootstrap.git" "$REPO_PATH"
+    fi
+    
+    cd "$REPO_PATH" || error "Failed to change directory to $REPO_PATH"
+    info "Setting up Python virtual environment via uv..."
+    if [[ ! -d ".venv" ]]; then
+        uv venv .venv || error "Failed to create virtual environment via uv."
+    fi
+    
+    info "Installing atnplex/bootstrap package from local clone via uv..."
+    uv pip install --quiet --upgrade -e .
 fi
 
 info "Executing machine profile..."
 if [[ "$DRY_RUN" -eq 0 ]]; then
-    exec python3 -m bootstrap.profiles.machine
+    exec uv run -m bootstrap.profiles.machine
 fi

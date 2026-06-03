@@ -48,16 +48,22 @@ if (Get-Command gh -ErrorAction SilentlyContinue) {
     if ($LASTEXITCODE -eq 0) { $ghAuth = $true }
 }
 
+# allow-hardcoded-path: Base path required for initial bootstrap clone
+$basePath = "$env:SYSTEMDRIVE\src\github\atnplex"
+$repoPath = "$basePath\bootstrap"
+$venvPython = "$repoPath\.venv\Scripts\python.exe"
+
 $bootstrapInstalled = $false
-if (Get-Command python3 -ErrorAction SilentlyContinue) {
-    python3 -c "import bootstrap" 2>$null
+if (Test-Path $venvPython) {
+    & $venvPython -c "import bootstrap" 2>$null
     if ($LASTEXITCODE -eq 0) { $bootstrapInstalled = $true }
 }
 
 if ($ghAuth -and $bootstrapInstalled) {
     Write-Info "Already authenticated and bootstrapped. Running drift correction..."
     if ($DryRun) { exit 0 }
-    python3 -m bootstrap.profiles.machine
+    Set-Location $repoPath
+    & $venvPython -m bootstrap.profiles.machine
     exit $LASTEXITCODE
 }
 
@@ -68,7 +74,7 @@ function Install-Pkg {
         return
     }
     if (Get-Command winget -ErrorAction SilentlyContinue) {
-        winget install $Id --silent
+        winget install $Id --silent --accept-source-agreements --accept-package-agreements
         $env:PATH = [System.Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('PATH','User')
     } else {
         Write-Err "winget is not installed. Please install App Installer from the Microsoft Store."
@@ -90,31 +96,9 @@ if (-not (Get-Command python3 -ErrorAction SilentlyContinue)) {
     Install-Pkg "Python.Python.3.11"
 }
 
-$sshKeyPath = "$env:USERPROFILE\.ssh\id_ed25519"
-if (-not (Test-Path $sshKeyPath)) {
-    if ($NonInteractive) {
-        Write-Err "SSH key not found at $sshKeyPath. Cannot prompt in non-interactive mode."
-    }
-    $email = Read-Host "Enter your email for SSH key"
-    if ([string]::IsNullOrWhiteSpace($email)) {
-        Write-Err "Email cannot be empty."
-    }
-    Write-Info "Generating SSH key..."
-    if (-not $DryRun) {
-        ssh-keygen -t ed25519 -C $email -f $sshKeyPath -N ""
-    }
-}
-
-if (-not $DryRun) {
-    $pubKeyPath = "${sshKeyPath}.pub"
-    $pubKeyContent = Get-Content $pubKeyPath -Raw
-    Write-Info "`nYour SSH Public Key:`n"
-    Write-Host $pubKeyContent -ForegroundColor Yellow
-    Write-Info "Add this key to GitHub: https://github.com/settings/keys"
-    
-    if (-not $NonInteractive) {
-        Read-Host "Press Enter when you have added the key..."
-    }
+if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+    Write-Info "Installing uv (fast python package manager)..."
+    Install-Pkg "astral-sh.uv"
 }
 
 if (-not $ghAuth) {
@@ -125,28 +109,82 @@ if (-not $ghAuth) {
         }
         Write-Info "Authenticating with GitHub..."
         if (-not $DryRun) {
-            gh auth login --web --git-protocol https
+            gh auth login --web --git-protocol ssh --scopes repo,read:org --skip-ssh-key
             if ($LASTEXITCODE -ne 0) { Write-Err "gh auth login failed." }
         }
     }
 }
 
-Write-Info "Verifying access to private repositories..."
+Write-Info "Checking Git configuration..."
 if (-not $DryRun) {
-    $repoInfo = gh repo view atnplex/bootstrap --json name | ConvertFrom-Json
-    if (-not $repoInfo.name) {
-        Write-Err "Could not access atnplex/bootstrap. Ensure you have access and your SSH key is added."
+    $email = git config --global user.email
+    $name = git config --global user.name
+    if ([string]::IsNullOrWhiteSpace($email) -or [string]::IsNullOrWhiteSpace($name)) {
+        if ($NonInteractive) {
+            Write-Err "Git identity not configured. Cannot prompt in non-interactive mode."
+        }
+        $email = Read-Host "Enter your email for Git config and SSH key"
+        if ([string]::IsNullOrWhiteSpace($email)) { Write-Err "Email cannot be empty." }
+        
+        $name = Read-Host "Enter your full name for Git config"
+        if ([string]::IsNullOrWhiteSpace($name)) { Write-Err "Name cannot be empty." }
+        
+        git config --global user.email "$email"
+        git config --global user.name "$name"
     }
 }
 
-Write-Info "Installing atnplex/bootstrap package..."
+$sshKeyPath = "$env:USERPROFILE\.ssh\id_ed25519"
+if (-not (Test-Path $sshKeyPath)) {
+    Write-Info "Generating SSH key..."
+    if (-not $DryRun) {
+        ssh-keygen -t ed25519 -C $email -f $sshKeyPath -N ""
+    }
+}
+
+Write-Info "Verifying access to private repositories..."
 if (-not $DryRun) {
-    python3 -m pip install --quiet --upgrade "git+https://github.com/atnplex/bootstrap.git"
+    $repoInfo = gh repo view atnplex/bootstrap --json name 2>$null | ConvertFrom-Json
+    if (-not $repoInfo.name) {
+        Write-Info "SSH access to atnplex/bootstrap failed. Attempting to add local SSH key to GitHub..."
+        $pubKeyPath = "${sshKeyPath}.pub"
+        if (Test-Path $pubKeyPath) {
+            gh ssh-key add $pubKeyPath --title "$env:COMPUTERNAME" 2>$null
+        }
+        $repoInfo = gh repo view atnplex/bootstrap --json name 2>$null | ConvertFrom-Json
+        if (-not $repoInfo.name) {
+            Write-Err "Could not access atnplex/bootstrap. Ensure you have access and your SSH key is added."
+        }
+    }
+}
+
+Write-Info "Establishing local expected path for atnplex/bootstrap..."
+# allow-hardcoded-path: Base path required for initial bootstrap clone
+$basePath = "$env:SYSTEMDRIVE\src\github\atnplex"
+$repoPath = "$basePath\bootstrap"
+
+if (-not $DryRun) {
+    if (-not (Test-Path $repoPath)) {
+        New-Item -ItemType Directory -Force -Path $basePath | Out-Null
+        Write-Info "Cloning atnplex/bootstrap to $repoPath..."
+        git clone "git@github.com:atnplex/bootstrap.git" $repoPath
+        if ($LASTEXITCODE -ne 0) { Write-Err "Failed to clone atnplex/bootstrap." }
+    }
+    
+    Set-Location $repoPath
+    Write-Info "Setting up Python virtual environment via uv..."
+    if (-not (Test-Path ".venv")) {
+        uv venv .venv
+        if ($LASTEXITCODE -ne 0) { Write-Err "Failed to create virtual environment." }
+    }
+    
+    Write-Info "Installing atnplex/bootstrap package from local clone via uv..."
+    uv pip install --quiet --upgrade -e .
     if ($LASTEXITCODE -ne 0) { Write-Err "Failed to install bootstrap package." }
 }
 
 Write-Info "Executing machine profile..."
 if (-not $DryRun) {
-    python3 -m bootstrap.profiles.machine
+    uv run -m bootstrap.profiles.machine
     exit $LASTEXITCODE
 }
